@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Католическая часовня VR</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+        #info {
+            position: absolute; top: 10px; left: 10px; color: #fff;
+            background: rgba(0,0,0,0.6); padding: 10px; border-radius: 8px;
+            font-size: 14px; pointer-events: none; z-index: 10;
+        }
+        #enterBtn {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            padding: 20px 40px; font-size: 20px; background: #8b0000; color: #fff;
+            border: 2px solid #d4af37; border-radius: 12px; cursor: pointer; z-index: 20;
+        }
+        #enterBtn:hover { background: #a00000; }
+    </style>
+</head>
+<body>
+    <div id="info">
+        <b>Католическая часовня</b><br>
+        Quest 3S: стики — ходьба, поворот головы — обзор
+    </div>
+    <button id="enterBtn">Войти в часовню</button>
+    <canvas id="scene"></canvas>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+        import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+
+        // ---------- Сцена ----------
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0a0a12);
+        scene.fog = new THREE.FogExp2(0x0a0a12, 0.015);
+
+        const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 200);
+        camera.position.set(0, 1.6, 6);
+
+        const renderer = new THREE.WebGLRenderer({
+            canvas: document.getElementById('scene'),
+            antialias: true
+        });
+        renderer.setSize(innerWidth, innerHeight);
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.1;
+        renderer.xr.enabled = true;
+
+        // ---------- Материалы ----------
+        const stoneMat = new THREE.MeshStandardMaterial({ color: 0x6b6259, roughness: 0.95 });
+        const darkStoneMat = new THREE.MeshStandardMaterial({ color: 0x4a443e, roughness: 1.0 });
+        const floorMat = new THREE.MeshStandardMaterial({ color: 0x3b332c, roughness: 0.9 });
+        const woodMat = new THREE.MeshStandardMaterial({ color: 0x3a2415, roughness: 0.8 });
+        const goldMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.9, roughness: 0.25 });
+        const waxMat = new THREE.MeshStandardMaterial({ color: 0xf5ecd0, roughness: 0.6 });
+
+        // ---------- Архитектура часовни ----------
+        // Размеры: длина 20, ширина 10, высота 8
+        const CHAPEL_LEN = 20;
+        const CHAPEL_WIDTH = 10;
+        const CHAPEL_HEIGHT = 8;
+        const WALL_THICKNESS = 0.4;
+
+        const chapel = new THREE.Group();
+        scene.add(chapel);
+
+        // Пол
+        const floor = new THREE.Mesh(
+            new THREE.BoxGeometry(CHAPEL_WIDTH, 0.2, CHAPEL_LEN),
+            floorMat
+        );
+        floor.position.y = -0.1;
+        floor.receiveShadow = true;
+        chapel.add(floor);
+
+        // Потолок
+        const ceiling = new THREE.Mesh(
+            new THREE.BoxGeometry(CHAPEL_WIDTH, 0.2, CHAPEL_LEN),
+            darkStoneMat
+        );
+        ceiling.position.y = CHAPEL_HEIGHT;
+        ceiling.receiveShadow = true;
+        chapel.add(ceiling);
+
+        // Стены (4)
+        function makeWall(w, h, d, x, y, z) {
+            const wall = new THREE.Mesh(
+                new THREE.BoxGeometry(w, h, d),
+                stoneMat
+            );
+            wall.position.set(x, y, z);
+            wall.castShadow = true;
+            wall.receiveShadow = true;
+            chapel.add(wall);
+            return wall;
+        }
+
+        // Левая и правая стены (вдоль Z)
+        makeWall(WALL_THICKNESS, CHAPEL_HEIGHT, CHAPEL_LEN, -CHAPEL_WIDTH/2, CHAPEL_HEIGHT/2, 0);
+        makeWall(WALL_THICKNESS, CHAPEL_HEIGHT, CHAPEL_LEN,  CHAPEL_WIDTH/2, CHAPEL_HEIGHT/2, 0);
+
+        // Задняя стена (вход) — с аркой
+        const backWall = makeWall(CHAPEL_WIDTH, CHAPEL_HEIGHT, WALL_THICKNESS, 0, CHAPEL_HEIGHT/2, -CHAPEL_LEN/2);
+
+        // Передняя стена (алтарь) — с окном-витражом
+        const frontWall = makeWall(CHAPEL_WIDTH, CHAPEL_HEIGHT, WALL_THICKNESS, 0, CHAPEL_HEIGHT/2, CHAPEL_LEN/2);
+
+        // ---------- Алтарь ----------
+        const altarGroup = new THREE.Group();
+        altarGroup.position.set(0, 0, CHAPEL_LEN/2 - 1.5);
+        chapel.add(altarGroup);
+
+        // Постамент алтаря
+        const altarBase = new THREE.Mesh(
+            new THREE.BoxGeometry(3, 1.1, 1.4),
+            stoneMat
+        );
+        altarBase.position.y = 0.55;
+        altarBase.castShadow = true;
+        altarBase.receiveShadow = true;
+        altarGroup.add(altarBase);
+
+        // Столешница
+        const altarTop = new THREE.Mesh(
+            new THREE.BoxGeometry(3.2, 0.12, 1.6),
+            new THREE.MeshStandardMaterial({ color: 0xe8e0c8, roughness: 0.4 })
+        );
+        altarTop.position.y = 1.16;
+        altarTop.castShadow = true;
+        altarTop.receiveShadow = true;
+        altarGroup.add(altarTop);
+
+        // Крест на алтаре
+        const crossMat = goldMat;
+        const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.1, 0.12), crossMat);
+        crossV.position.set(0, 1.8, 0.5);
+        crossV.castShadow = true;
+        altarGroup.add(crossV);
+        const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.12, 0.12), crossMat);
+        crossH.position.set(0, 2.05, 0.5);
+        crossH.castShadow = true;
+        altarGroup.add(crossH);
+
+        // ---------- Витражи ----------
+        function makeStainedGlass(width, height, color) {
+            const geo = new THREE.PlaneGeometry(width, height);
+            const mat = new THREE.MeshStandardMaterial({
+                color: color,
+                emissive: color,
+                emissiveIntensity: 0.35,
+                transparent: true,
+                opacity: 0.85,
+                side: THREE.DoubleSide
+            });
+            return new THREE.Mesh(geo, mat);
+        }
+
+        // Витраж на передней стене (за алтарём)
+        const stained = makeStainedGlass(2.5, 3.5, 0x3a6ea5);
+        stained.position.set(0, 4.5, CHAPEL_LEN/2 - 0.3);
+        chapel.add(stained);
+        // Свет от витража
+        const windowLight = new THREE.PointLight(0x5577cc, 1.5, 15, 2);
+        windowLight.position.set(0, 4.5, CHAPEL_LEN/2 - 1);
+        chapel.add(windowLight);
+
+        // Боковые витражи (в стенах — просто светящиеся панели)
+        for (let side = -1; side <= 1; side += 2) {
+            for (let i = 0; i < 3; i++) {
+                const z = -5 + i * 4;
+                const sg = makeStainedGlass(1.8, 3.0, 0x8a3a3a);
+                sg.rotation.y = side * Math.PI / 2;
+                sg.position.set(side * (CHAPEL_WIDTH/2 - 0.25), 4.0, z);
+                chapel.add(sg);
+                const l = new THREE.PointLight(0xaa5533, 0.8, 8, 2);
+                l.position.set(side * (CHAPEL_WIDTH/2 - 1), 4.0, z);
+                chapel.add(l);
+            }
+        }
+
+        // ---------- Скамьи ----------
+        function makePew(x, z) {
+            const g = new THREE.Group();
+            const seat = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.1, 0.5), woodMat);
+            seat.position.y = 0.5;
+            seat.castShadow = true;
+            g.add(seat);
+            const back = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.7, 0.1), woodMat);
+            back.position.set(0, 0.85, -0.3);
+            back.castShadow = true;
+            g.add(back);
+            const legL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.5, 0.5), woodMat);
+            legL.position.set(-1.6, 0.25, 0);
+            g.add(legL);
+            const legR = legL.clone();
+            legR.position.x = 1.6;
+            g.add(legR);
+            g.position.set(x, 0, z);
+            chapel.add(g);
+        }
+
+        for (let z = -3; z <= 7; z += 2.2) {
+            makePew(-2.5, z);
+            makePew(2.5, z);
+        }
+
+        // ---------- Свечи с динамическим пламенем ----------
+        const candles = [];
+        const flameTextures = [];
+
+        // Процедурная текстура для пламени (градиент)
+        function makeFlameTexture() {
+            const c = document.createElement('canvas');
+            c.width = 64; c.height = 64;
+            const ctx = c.getContext('2d');
+            const g = ctx.createRadialGradient(32, 40, 2, 32, 40, 30);
+            g.addColorStop(0, 'rgba(255,255,220,1)');
+            g.addColorStop(0.3, 'rgba(255,200,80,0.9)');
+            g.addColorStop(0.6, 'rgba(255,120,20,0.5)');
+            g.addColorStop(1, 'rgba(255,60,0,0)');
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, 64, 64);
+            return new THREE.CanvasTexture(c);
+        }
+
+        const flameTex = makeFlameTexture();
+
+        // Создание подсвечника со свечой
+        function createCandle(x, y, z, withLight = true) {
+            const group = new THREE.Group();
+            group.position.set(x, y, z);
+
+            // Подсвечник
+            const holder = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.12, 0.18, 0.08, 12),
+                goldMat
+            );
+            holder.position.y = 0.04;
+            holder.castShadow = true;
+            group.add(holder);
+
+            // Стебель подсвечника
+            const stem = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.04, 0.04, 0.25, 8),
+                goldMat
+            );
+            stem.position.y = 0.2;
+            group.add(stem);
+
+            // Свеча (воск)
+            const candleBody = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.07, 0.08, 0.5, 12),
+                waxMat
+            );
+            candleBody.position.y = 0.55;
+            candleBody.castShadow = true;
+            group.add(candleBody);
+
+            // Пламя (спрайт с текстурой)
+            const flame = new THREE.Sprite(
+                new THREE.SpriteMaterial({
+                    map: flameTex,
+                    color: 0xffaa44,
+                    transparent: true,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false
+                })
+            );
+            flame.scale.set(0.18, 0.28, 1);
+            flame.position.y = 0.92;
+            group.add(flame);
+
+            // Динамический свет от пламени
+            let light = null;
+            if (withLight) {
+                light = new THREE.PointLight(0xff8833, 1.2, 6, 2);
+                light.position.set(0, 0.92, 0);
+                light.castShadow = false;
+                group.add(light);
+            }
+
+            chapel.add(group);
+
+            candles.push({
+                flame,
+                light,
+                baseIntensity: light ? light.intensity : 0,
+                phase: Math.random() * Math.PI * 2,
+                speed: 3 + Math.random() * 3,
+                flickerAmp: 0.2 + Math.random() * 0.25,
+                scalePhase: Math.random() * 100
+            });
+
+            return group;
+        }
+
+        // Расставляем свечи вдоль стен
+        // Левая стена
+        for (let i = 0; i < 6; i++) {
+            const z = -8 + i * 3;
+            createCandle(-CHAPEL_WIDTH/2 + 0.6, 0, z, true);
+        }
+        // Правая стена
+        for (let i = 0; i < 6; i++) {
+            const z = -8 + i * 3;
+            createCandle(CHAPEL_WIDTH/2 - 0.6, 0, z, true);
+        }
+
+        // Свечи на алтаре (без отдельных источников света — экономим)
+        createCandle(-1.0, 1.22, CHAPEL_LEN/2 - 1.5, false);
+        createCandle( 0.0, 1.22, CHAPEL_LEN/2 - 1.5, false);
+        createCandle( 1.0, 1.22, CHAPEL_LEN/2 - 1.5, false);
+
+        // Общий тёплый свет от алтарной зоны
+        const altarLight = new THREE.PointLight(0xffaa55, 1.8, 10, 2);
+        altarLight.position.set(0, 3, CHAPEL_LEN/2 - 2);
+        altarLight.castShadow = true;
+        altarLight.shadow.mapSize.set(512, 512);
+        chapel.add(altarLight);
+
+        // ---------- Колонны ----------
+        for (let side = -1; side <= 1; side += 2) {
+            for (let i = 0; i < 4; i++) {
+                const z = -7 + i * 4.5;
+                const col = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.35, 0.4, CHAPEL_HEIGHT, 16),
+                    stoneMat
+                );
+                col.position.set(side * (CHAPEL_WIDTH/2 - 0.9), CHAPEL_HEIGHT/2, z);
+                col.castShadow = true;
+                col.receiveShadow = true;
+                chapel.add(col);
+            }
+        }
+
+        // ---------- Слабый общий свет ----------
+        const ambient = new THREE.AmbientLight(0x223355, 0.4);
+        scene.add(ambient);
+
+        const hemi = new THREE.HemisphereLight(0x445588, 0x1a1410, 0.3);
+        scene.add(hemi);
+
+        // ---------- VR ----------
+        document.body.appendChild(VRButton.createButton(renderer));
+
+        renderer.xr.addEventListener('sessionstart', () => {
+            document.getElementById('enterBtn').style.display = 'none';
+            document.getElementById('info').style.display = 'none';
+        });
+        renderer.xr.addEventListener('sessionend', () => {
+            document.getElementById('enterBtn').style.display = 'block';
+            document.getElementById('info').style.display = 'block';
+        });
+
+        document.getElementById('enterBtn').addEventListener('click', () => {
+            const session = renderer.xr.getSession();
+            if (!session) {
+                // если VRButton не активирован — покажем подсказку
+                renderer.xr.enabled = true;
+            }
+            // Программно нажимаем VR-кнопку
+            const vrBtn = document.querySelector('button[style*="VR"], #VRButton');
+            // fallback: если VR-сессия уже создаётся через VRButton — просто прячем
+            document.getElementById('enterBtn').style.display = 'none';
+        });
+
+        // ---------- Контроллеры (телепорт/ходьба) ----------
+        const controllerModelFactory = new XRControllerModelFactory();
+        const controllers = [];
+
+        for (let i = 0; i < 2; i++) {
+            const controller = renderer.xr.getController(i);
+            const grip = renderer.xr.getControllerGrip(i);
+            grip.add(controllerModelFactory.createControllerModel(grip));
+            scene.add(controller);
+            scene.add(grip);
+            controllers.push({ controller, grip, gamepad: null });
+        }
+
+        // Игрок (rig)
+        const player = new THREE.Group();
+        player.position.set(0, 0, 6);
+        scene.add(player);
+        player.add(camera);
+
+        // Захват игрока в VR
+        renderer.xr.addEventListener('sessionstart', () => {
+            // В WebXR камера управляется шлемом; rig нужен для перемещения
+        });
+
+        const clock = new THREE.Clock();
+        const velocity = new THREE.Vector3();
+        let yaw = 0;
+
+        // ---------- Анимация ----------
+        function animate() {
+            const t = clock.getElapsedTime();
+            const dt = Math.min(clock.getDelta(), 0.1);
+
+            // Мерцание свечей
+            for (const c of candles) {
+                const flick = Math.sin(t * c.speed + c.phase) * 0.6
+                             + Math.sin(t * c.speed * 2.3 + c.phase * 1.7) * 0.3
+                             + Math.sin(t * 7.1 + c.phase * 3) * 0.1;
+                if (c.light) {
+                    c.light.intensity = c.baseIntensity * (0.7 + flick * c.flickerAmp);
+                }
+                // Колебания пламени
+                const s = 1 + Math.sin(t * 6 + c.scalePhase) * 0.08;
+                c.flame.scale.set(0.18 * s, 0.28 * s, 1);
+                c.flame.position.x = Math.sin(t * 4 + c.phase) * 0.012;
+                c.flame.position.z = Math.cos(t * 3.5 + c.phase) * 0.012;
+            }
+
+            // Мерцание алтарного света
+            altarLight.intensity = 1.8 + Math.sin(t * 2.1) * 0.15;
+
+            // Ходьба (для десктопа / геймпада)
+            if (renderer.xr.isPresenting) {
+                const session = renderer.xr.getSession();
+                if (session) {
+                    for (const input of session.inputSources) {
+                        if (input.gamepad) {
+                            const gp = input.gamepad;
+                            // Левый стик — движение
+                            if (input.handedness === 'left' && gp.axes.length >= 4) {
+                                const ax = gp.axes[2];
+                                const ay = gp.axes[3];
+                                velocity.x += ax * 8 * dt;
+                                velocity.z += ay * 8 * dt;
+                            }
+                            // Правый стик — поворот
+                            if (input.handedness === 'right' && gp.axes.length >= 4) {
+                                yaw -= gp.axes[2] * 1.5 * dt;
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Клавиатура (десктоп, для отладки)
+                const k = keys;
+                if (k['w']) velocity.z -= 6 * dt;
+                if (k['s']) velocity.z += 6 * dt;
+                if (k['a']) velocity.x -= 6 * dt;
+                if (k['d']) velocity.x += 6 * dt;
+                if (k['q']) yaw += 1.5 * dt;
+                if (k['e']) yaw -= 1.5 * dt;
+            }
+
+            // Применяем движение (относительно ориентации игрока)
+            const forward = new THREE.Vector3(0, 0, -1).applyAxisAngle(
+                new THREE.Vector3(0, 1, 0), yaw
+            );
+            const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(
+                new THREE.Vector3(0, 1, 0), yaw
+            );
+
+            player.position.x += (forward.x * -velocity.z + right.x * velocity.x) * dt * 2;
+            player.position.z += (forward.z * -velocity.z + right.z * velocity.x) * dt * 2;
+
+            // Ограничение по границам часовни
+            const margin = 1.0;
+            player.position.x = THREE.MathUtils.clamp(
+                player.position.x, -CHAPEL_WIDTH/2 + margin, CHAPEL_WIDTH/2 - margin
+            );
+            player.position.z = THREE.MathUtils.clamp(
+                player.position.z, -CHAPEL_LEN/2 + margin, CHAPEL_LEN/2 - margin
+            );
+
+            // Затухание скорости
+            velocity.multiplyScalar(0.85);
+
+            // В десктопном режиме — применяем yaw к игроку
+            if (!renderer.xr.isPresenting) {
+                player.rotation.y = yaw;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // ---------- Управление клавиатурой ----------
+        const keys = {};
+        addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+        addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+        // ---------- Ресайз ----------
+        addEventListener('resize', () => {
+            camera.aspect = innerWidth / innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(innerWidth, innerHeight);
+        });
+
+        renderer.setAnimationLoop(animate);
+    </script>
+</body>
+</html>
