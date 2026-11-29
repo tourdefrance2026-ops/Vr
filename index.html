@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Окно</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0d10;overflow:hidden;
+            font-family:system-ui,-apple-system,sans-serif}
+  canvas{display:block}
+  #hint{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);
+        color:#8a949e;font-size:13px;letter-spacing:.05em;opacity:.75;
+        pointer-events:none;transition:opacity 1.2s}
+  #hint.gone{opacity:0}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"https://unpkg.com/three@0.169.0/build/three.module.js",
+  "three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<div id="hint">перетащи мышью — осмотреться · «R» — вызвать паузу дождя</div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+/* ─────────── рендерер ─────────── */
+const renderer = new THREE.WebGLRenderer({ antialias:true, powerPreference:'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local');   // сидя, камера в начале координат = уровень глаз
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(72, innerWidth/innerHeight, 0.05, 2200);
+camera.rotation.order = 'YXZ';
+
+/* ─────────── палитра ─────────── */
+const C = {
+  zenith:  new THREE.Color(0x6d87a3),
+  horizon: new THREE.Color(0xd8cbb6),
+  cloud:   new THREE.Color(0xefe6d6),
+  shade:   new THREE.Color(0xa9a9ad),
+  groundD: new THREE.Color(0x3f4a2e),
+  groundL: new THREE.Color(0x6d7846),
+  hill:    new THREE.Color(0x7c8a86)
+};
+
+/* ─────────── общий код шума ─────────── */
+const NOISE = `
+float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453123); }
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f*f*(3.0-2.0*f);
+  return mix(mix(hash(i), hash(i+vec2(1.0,0.0)), u.x),
+             mix(hash(i+vec2(0.0,1.0)), hash(i+vec2(1.0,1.0)), u.x), u.y);
+}
+float fbm(vec2 p){
+  float v = 0.0, a = 0.5;
+  for(int i=0;i<5;i++){ v += a*noise(p); p = p*2.02 + vec2(1.7,9.2); a *= 0.5; }
+  return v;
+}`;
+
+const TAIL = `
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>`;
+
+/* ─────────── небо и облака ─────────── */
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite:false, fog:false,
+  uniforms:{
+    uTime:{value:0}, uZenith:{value:C.zenith}, uHorizon:{value:C.horizon},
+    uCloud:{value:C.cloud}, uShade:{value:C.shade}
+  },
+  vertexShader:`
+    varying vec3 vDir;
+    void main(){ vDir = position;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader:`
+    uniform float uTime; uniform vec3 uZenith,uHorizon,uCloud,uShade;
+    varying vec3 vDir;
+    ${NOISE}
+    void main(){
+      vec3 d = normalize(vDir);
+      float t = pow(clamp(d.y, 0.0, 1.0), 0.55);
+      vec3 col = mix(uHorizon, uZenith, t);
+      col = mix(col, uHorizon, exp(-abs(d.y)*9.0) * 0.35);
+
+      if (d.y > 0.005){
+        vec2 uv = d.xz / (d.y + 0.25) * 0.55;
+        float drift = uTime * 0.0055;
+        float c1 = fbm(uv * 1.10 + vec2(drift, drift*0.22));
+        float c2 = fbm(uv * 2.60 - vec2(drift*0.70, drift*0.18));
+        float mask = smoothstep(0.40, 0.80, c1*0.78 + c2*0.34);
+        mask *= smoothstep(0.0, 0.20, d.y);
+        vec3 cc = mix(uShade, uCloud, smoothstep(0.05, 0.85, c2));
+        col = mix(col, cc, mask * 0.85);
+      }
+      gl_FragColor = vec4(col, 1.0);
+      ${TAIL}
+    }`
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(950, 48, 32), skyMat);
+sky.renderOrder = -100;
+scene.add(sky);
+
+/* ─────────── земля ─────────── */
+const groundMat = new THREE.ShaderMaterial({
+  uniforms:{
+    uTime:{value:0}, uDark:{value:C.groundD}, uLight:{value:C.groundL},
+    uFog:{value:C.horizon}
+  },
+  vertexShader:`
+    varying vec3 vWorld; varying float vDist;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position,1.0);
+      vWorld = wp.xyz;
+      vec4 mv = viewMatrix * wp;
+      vDist = -mv.z;
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader:`
+    uniform float uTime; uniform vec3 uDark,uLight,uFog;
+    varying vec3 vWorld; varying float vDist;
+    ${NOISE}
+    void main(){
+      vec2 p = vWorld.xz;
+      float g  = fbm(p * 0.055);
+      float g2 = fbm(p * 0.34);
+      vec3 col = mix(uDark, uLight, smoothstep(0.30, 0.78, g));
+      col *= 0.90 + 0.16 * g2;
+      // ряды поля, слегка искривлённые
+      float rows = sin(p.x * 0.42 + fbm(p*0.015) * 9.0) * 0.5 + 0.5;
+      col *= 0.95 + 0.07 * rows;
+      float f = smoothstep(60.0, 900.0, vDist);
+      col = mix(col, uFog, f);
+      gl_FragColor = vec4(col, 1.0);
+      ${TAIL}
+    }`
+});
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400, 1, 1), groundMat);
+ground.rotation.x = -Math.PI/2;
+ground.position.y = -1.75;
+scene.add(ground);
+
+/* ─────────── дальние холмы ─────────── */
+const hillGeo = new THREE.CylinderGeometry(520, 520, 200, 192, 1, true);
+{
+  const pos = hillGeo.attributes.position;
+  const ridge = a => 0.5 + 0.25*Math.sin(a*3.1+1.3)
+                    + 0.15*Math.sin(a*7.7+0.4)
+                    + 0.10*Math.sin(a*13.3+2.1);
+  for (let i = 0; i < pos.count; i++){
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    if (y > 0){
+      const a = Math.atan2(z, x);
+      pos.setY(i, y - ridge(a) * 62.0);
+    }
+  }
+  hillGeo.computeVertexNormals();
+}
+const hillMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  uniforms:{ uHill:{value:C.hill}, uFog:{value:C.horizon} },
+  vertexShader:`
+    varying vec3 vWorld; varying float vDist;
+    void main(){
+      vec4 wp = modelMatrix * vec4(position,1.0);
+      vWorld = wp.xyz;
+      vec4 mv = viewMatrix * wp; vDist = -mv.z;
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader:`
+    uniform vec3 uHill, uFog;
+    varying vec3 vWorld; varying float vDist;
+    void main(){
+      vec3 col = mix(uHill, uFog, smoothstep(60.0, 900.0, vDist));
+      col = mix(col, uFog, smoothstep(10.0, 95.0, vWorld.y) * 0.18);
+      gl_FragColor = vec4(col, 1.0);
+      ${TAIL}
+    }`
+});
+const hills = new THREE.Mesh(hillGeo, hillMat);
+hills.position.y = -1.75;
+scene.add(hills);
+
+/* ─────────── комната ─────────── */
+const WALL_Z = -2.2, THICK = 0.14;
+const OPEN_W = 1.70, OPEN_H = 1.26;        // проём: y от -0.63 до 0.63
+const wallMat = new THREE.MeshStandardMaterial({ color:0x2b2b2e, roughness:0.95, metalness:0.0 });
+const woodMat = new THREE.MeshStandardMaterial({ color:0x3a2f27, roughness:0.85, metalness:0.0 });
+const room = new THREE.Group();
+scene.add(room);
+
+function slab(w, h, x, y, z, d = THICK, mat = wallMat){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  room.add(m);
+  return m;
+}
+// стена с проёмом
+slab(2.15, 3.40, -1.925, 0.15, WALL_Z);            // слева
+slab(2.15, 3.40,  1.925, 0.15, WALL_Z);            // справа
+slab(1.70, 1.22,  0.000, 1.24, WALL_Z);            // сверху
+slab(1.70, 0.92,  0.000, -1.09, WALL_Z);           // снизу
+// рама по внутреннему периметру
+const fz = WALL_Z + THICK/2 + 0.025, ft = 0.055, fd = 0.06;
+slab(OPEN_W, ft, 0,  OPEN_H/2, fz, fd, woodMat);
+slab(OPEN_W, ft, 0, -OPEN_H/2, fz, fd, woodMat);
+slab(ft, OPEN_H, -OPEN_W/2, 0, fz, fd, woodMat);
+slab(ft, OPEN_H,  OPEN_W/2, 0, fz, fd, woodMat);
+// переплёт
+slab(0.045, OPEN_H, 0, 0, fz, fd*0.8, woodMat);
+slab(OPEN_W, 0.045, 0, 0.30, fz, fd*0.8, woodMat);
+// подоконник
+slab(1.94, 0.07, 0, -0.665, WALL_Z + 0.10, 0.26, woodMat);
+// боковые стены, пол, потолок, тыл
+slab(0.10, 3.40, -3.0, 0.15, 0.2, 5.0);
+slab(0.10, 3.40,  3.0, 0.15, 0.2, 5.0);
+slab(6.0, 0.10, 0, -1.55, 0.2, 5.0);
+slab(6.0, 0.10, 0,  1.85, 0.2, 5.0);
+slab(6.0, 3.40, 0, 0.15, 2.6);
+
+scene.add(new THREE.HemisphereLight(0x9fb4c9, 0x2a2620, 0.55));
+const lamp = new THREE.PointLight(0xffb877, 3.0, 7.0, 1.6);
+lamp.position.set(1.1, 0.5, 1.5);
+scene.add(lamp);
+
+/* ─────────── дождь на стекле ─────────── */
+const rainMat = new THREE.ShaderMaterial({
+  transparent:true, depthWrite:false,
+  uniforms:{ uTime:{value:0}, uFade:{value:1.0} },
+  vertexShader:`
+    varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader:`
+    uniform float uTime, uFade;
+    varying vec2 vUv;
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453123); }
+
+    float drops(vec2 uv, float cols, float speed, float seed, float trail, float jitter){
+      vec2 p = uv;
+      p.x *= cols;
+      float ci  = floor(p.x);
+      float rnd = hash(vec2(ci, seed));
+      float xf  = fract(p.x) - 0.5;
+      xf += (hash(vec2(ci, seed + 3.7)) - 0.5) * jitter;
+      float head = fract(rnd * 13.7 + uTime * speed * (0.5 + rnd));
+      float dy   = fract(p.y - head);
+      float dHead = smoothstep(0.055, 0.0, abs(xf)) * smoothstep(0.050, 0.0, dy);
+      float dTail = smoothstep(trail, 0.0, dy) * smoothstep(0.012, 0.0, abs(xf)) * 0.45;
+      return (dHead + dTail) * step(0.55, rnd);
+    }
+
+    void main(){
+      vec2 uv = vUv;
+      float a = 0.0;
+      a += drops(uv, 11.0, 0.30, 1.0, 0.10, 0.00);
+      a += drops(uv,  7.0, 0.19, 7.0, 0.24, 0.05);
+      a += drops(uv, 19.0, 0.52, 3.0, 0.07, 0.00) * 0.65;
+      // мелкая застывшая взвесь
+      a += smoothstep(0.86, 1.0, hash(floor(uv * vec2(120.0, 90.0)))) * 0.30;
+
+      float haze  = 0.010 + 0.022 * hash(floor(uv * vec2(50.0, 34.0)));
+      float alpha = (clamp(a, 0.0, 1.0) * 0.55 + haze) * uFade;
+      vec3  col   = vec3(0.80, 0.85, 0.90);
+      gl_FragColor = vec4(col, alpha);
+      ${TAIL}
+    }`
+});
+const glass = new THREE.Mesh(new THREE.PlaneGeometry(OPEN_W, OPEN_H), rainMat);
+glass.position.set(0, 0, WALL_Z + THICK/2 + 0.012);
+glass.renderOrder = 10;
+scene.add(glass);
+
+/* ─────────── звук ─────────── */
+let audio = null;
+function initAudio(){
+  if (audio) return;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  const ctx = new Ctx();
+  const len = ctx.sampleRate * 4;
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  let b0=0,b1=0,b2=0;
+  for (let i=0;i<len;i++){
+    const w = Math.random()*2-1;
+    b0 = 0.99765*b0 + w*0.0990460;
+    b1 = 0.96300*b1 + w*0.2965164;
+    b2 = 0.57000*b2 + w*1.0526913;
+    d[i] = (b0+b1+b2+w*0.1848) * 0.11;
+  }
+  const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+  const hp = ctx.createBiquadFilter(); hp.type='highpass'; hp.frequency.value = 220;
+  const lp = ctx.createBiquadFilter(); lp.type='lowpass';  lp.frequency.value = 1500; lp.Q.value = 0.4;
+  const g  = ctx.createGain(); g.gain.value = 0.0;
+  src.connect(hp).connect(lp).connect(g).connect(ctx.destination);
+  src.start();
+  g.gain.linearRampToValueAtTime(0.055, ctx.currentTime + 8);
+  // очень медленное «дыхание» тембра
+  const lfo = ctx.createOscillator(); lfo.frequency.value = 0.035;
+  const lfoAmt = ctx.createGain(); lfoAmt.gain.value = 260;
+  lfo.connect(lfoAmt).connect(lp.frequency); lfo.start();
+  audio = { ctx, rainGain: g };
+  if (ctx.state === 'suspended') ctx.resume();
+}
+function chime(){
+  if (!audio) return;
+  const { ctx } = audio, t0 = ctx.currentTime;
+  [528, 792, 1056].forEach((f, i) => {
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+    const g = ctx.createGain();
+    const t = t0 + i * 0.13;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.07 / (i + 1), t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 3.0);
+    o.connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + 3.2);
+  });
+}
+addEventListener('pointerdown', initAudio, { once:true });
+renderer.xr.addEventListener('sessionstart', () => { initAudio(); document.getElementById('hint').classList.add('gone'); });
+
+/* ─────────── ритуал 20/20/20 ─────────── */
+const RITE_FIRST  = 20 * 1000;        // демо: первый раз через 20 с
+const RITE_PERIOD = 20 * 60 * 1000;   // дальше каждые 20 минут
+const RITE_LOOK   = 20 * 1000;        // 20 секунд «чистого» вида
+let nextRiteAt = performance.now() + RITE_FIRST;
+let riteStart  = -1;
+
+function updateRite(now){
+  if (riteStart < 0 && now >= nextRiteAt){
+    riteStart = now;
+    chime();
+  }
+  let target = 1;
+  if (riteStart >= 0){
+    const e = now - riteStart;
+    if (e < 2500)               target = 1 - e / 2500;
+    else if (e < RITE_LOOK)     target = 0;
+    else if (e < RITE_LOOK + 3500) target = (e - RITE_LOOK) / 3500;
+    else { riteStart = -1; nextRiteAt = now + RITE_PERIOD; target = 1; }
+  }
+  const u = rainMat.uniforms.uFade;
+  u.value += (target - u.value) * 0.06;
+}
+
+addEventListener('keydown', e => {
+  if (e.key === 'r' || e.key === 'я') { if (riteStart < 0) nextRiteAt = performance.now(); }
+});
+
+/* ─────────── осмотр мышью (десктоп) ─────────── */
+let dragging = false, px = 0, py = 0, yaw = 0, pitch = 0;
+renderer.domElement.addEventListener('pointerdown', e => { dragging = true; px = e.clientX; py = e.clientY; });
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  yaw   -= (e.clientX - px) * 0.0025;
+  pitch  = THREE.MathUtils.clamp(pitch - (e.clientY - py) * 0.0025, -0.55, 0.55);
+  px = e.clientX; py = e.clientY;
+});
+
+/* ─────────── кадр ─────────── */
+const clock = new THREE.Clock();
+
+renderer.setAnimationLoop(() => {
+  const t = clock.getElapsedTime();
+  const now = performance.now();
+
+  skyMat.uniforms.uTime.value = t;
+  groundMat.uniforms.uTime.value = t;
+  rainMat.uniforms.uTime.value = t;
+
+  updateRite(now);
+
+  if (!renderer.xr.isPresenting){
+    // микропокачивание: малая амплитуда, без крена
+    const s = t * 0.12;
+    camera.rotation.y = yaw   + Math.sin(s) * 0.006 + Math.sin(s * 0.37 + 1.1) * 0.004;
+    camera.rotation.x = pitch + Math.sin(s * 0.71) * 0.003;
+    camera.rotation.z = 0;
+  }
+
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
