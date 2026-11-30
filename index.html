@@ -1352,7 +1352,7 @@
         const SNAP_ANGLE     = Math.PI / 6;   // 30°
         const SNAP_THRESHOLD = 0.6;           // стик надо отклонить сильнее этого
         const SNAP_RELEASE   = 0.25;          // и вернуть ниже этого, чтобы разрешить следующий шаг
-        const SNAP_EASE_TIME = 0.10;          // с; 0 = абсолютно мгновенный рывок
+        const SNAP_EASE_TIME = 0;          // с; 0 = абсолютно мгновенный рывок
 
         let snapArmed = true;                 // false, пока стик не вернулся в центр
         let snapFrom = 0, snapTarget = 0, snapT = 1;
